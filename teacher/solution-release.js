@@ -19,3 +19,16 @@ export function solutionReleaseStatus(state,termId,homeworkId,options={}) {
 export function gradeReleaseStatus(state,termId,homeworkId,options={}) {
   return releaseStatus(state,termId,homeworkId,'gradeReleases',options);
 }
+
+// Bulk publication excludes future assignments and draft-only work. It uses
+// current revisions and the same general/personal deadline gate as single release.
+export function gradePublicationPlan(state,termId,options={}) {
+  const activeStudents=new Set(state.students.filter(s=>s.termId===termId&&s.active===true).map(s=>s.id));
+  return state.assignments.map(a=>{
+    const status=gradeReleaseStatus(state,termId,a.id,options);
+    const hasResults=state.submissions.some(s=>s.termId===termId&&s.homeworkId===a.id&&s.revision===a.approvedRevision&&activeStudents.has(s.studentId)&&
+      Object.values(s.entries||{}).some(entry=>(entry.attempts||[]).length>0));
+    return {homeworkId:a.id,title:a.approved?.title||a.draft?.title||a.id,revision:a.approvedRevision,status,hasResults,
+      eligible:status.canPublish&&!status.published&&hasResults};
+  });
+}

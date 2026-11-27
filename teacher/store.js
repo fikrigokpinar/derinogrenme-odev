@@ -2,7 +2,7 @@ import {feedbackSettings,validateFeedbackSettings,FEEDBACK_STATUSES} from './fee
 import {assignmentAttemptLimits,normalizeAttemptLimits,studentQuestionAttemptLimit} from './assignment-attempts.js';
 import {assignmentVariant,getAssignmentVariantMap,initializeAssignmentVariantMaps,validateAssignmentVariantMap} from './assignment-variants.js';
 import {assignmentAvailability,normalizeAvailability,studentAssignmentAvailability} from './assignment-availability.js';
-import {solutionReleaseStatus,gradeReleaseStatus} from './solution-release.js';
+import {solutionReleaseStatus,gradeReleaseStatus,gradePublicationPlan} from './solution-release.js';
 export const TEACHER_STORAGE_KEY='tensor-teacher-preview-v1';
 const clone=x=>JSON.parse(JSON.stringify(x)), same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const check=(ok,msg)=>{if(!ok)throw new Error(msg);};
@@ -133,6 +133,25 @@ getSolutionReleaseStatus(termId,homeworkId,nowMs=Date.now()){this._term(termId);
 getGradeReleaseStatus(termId,homeworkId,nowMs=Date.now()){this._term(termId);this._assignment(homeworkId);return gradeReleaseStatus(this.state,termId,homeworkId,{now:nowMs});}
 setSolutionRelease(termId,homeworkId,published){return this._setRelease(termId,homeworkId,published,'solutionReleases',solutionReleaseStatus,'setSolutionRelease');}
 setGradeRelease(termId,homeworkId,published){return this._setRelease(termId,homeworkId,published,'gradeReleases',gradeReleaseStatus,'setGradeRelease');}
+publishGrades(termId,releases){return this._mutate(()=>{
+  const term=this._term(termId);
+  check(Array.isArray(releases)&&releases.length>=1&&releases.length<=100&&new Set(releases.map(r=>r?.homeworkId)).size===releases.length,'Yayımlanacak ödev listesi geçersiz.');
+  const plan=gradePublicationPlan(this.state,termId),selected=releases.map(r=>{
+    check(r&&typeof r.homeworkId==='string'&&Number.isInteger(r.revision)&&Object.keys(r).length===2,'Ödev ve onaylı sürümü gereklidir.');
+    const item=plan.find(p=>p.homeworkId===r.homeworkId);
+    check(item&&item.revision===r.revision,'Ödev içeriği değişti. Paneli yenileyip yeniden ilan edin.');
+    check(item.status.canPublish,'İlan için tüm genel ve kişisel teslim süreleri kapanmış olmalıdır.');
+    check(item.hasResults||item.status.published,'Bu ödev için henüz gönderilmiş bir yanıt yok.');
+    return item;
+  });
+  const publishedAt=now(),published=[];
+  for(const item of selected){
+    if(item.status.published)continue;
+    term.gradeReleases??={};term.gradeReleases[item.homeworkId]={revision:item.revision,publishedAt};published.push(item.homeworkId);
+  }
+  if(published.length)this._audit('publishGrades',`${termId}/${published.join(',')}`);
+  return {published,alreadyPublished:selected.filter(p=>p.status.published).map(p=>p.homeworkId)};
+});}
 _setRelease(termId,homeworkId,published,kind,status,action){return this._mutate(()=>{const term=this._term(termId),assignment=this._assignment(homeworkId);check(typeof published==='boolean','Yayın ayarı geçersiz.');if(published){check(status(this.state,termId,homeworkId).canPublish,'Yayın için onaylı ödev, arşivlenmemiş dönem ve tüm genel/kişisel teslim sürelerinin kapanması gereklidir.');term[kind]??={};term[kind][homeworkId]={revision:assignment.approvedRevision,publishedAt:now()};}else if(term[kind])delete term[kind][homeworkId];this._audit(action,`${termId}/${homeworkId}/${published}`);return status(this.state,termId,homeworkId);});}
 getAssignmentAttemptLimits(termId,homeworkId){this._term(termId);this._assignment(homeworkId);return assignmentAttemptLimits(this.state,termId,homeworkId);}
 _studentAssignment(studentId,homeworkId){const student=this._student(studentId),term=this._term(student.termId),assignment=this._assignment(homeworkId);check(student.active&&!term.archived,'Etkin öğrenci ve arşivlenmemiş dönem gereklidir.');check(assignment.approved&&assignment.approvedRevision,'Onaylı ödev gereklidir.');const formId=`${homeworkId}_${assignmentVariant(this.state,student,homeworkId)}`;return {student,term,assignment,formId,tasks:this._tasks({homeworkId,revision:assignment.approvedRevision,formId})};}

@@ -8,7 +8,7 @@ import {PythonRunner} from '../runner-client.js';
 import {formatDeadline, toDeadlineInput, fromDeadlineInput, assignmentAvailability, studentAssignmentAvailability} from './assignment-availability.js';
 import {guideContent, renderStudentGuide} from '../usage-guide.js';
 import {feedbackSettings, FEEDBACK_STATUSES} from './feedback-model.js';
-import {solutionReleaseStatus, gradeReleaseStatus} from './solution-release.js';
+import {solutionReleaseStatus, gradeReleaseStatus, gradePublicationPlan} from './solution-release.js';
 
 const $ = id => document.getElementById(id);
 const node = (tag, cls = '', value = '') => { const e = document.createElement(tag); if (cls) e.className = cls; if (value !== '') e.textContent = String(value); return e; };
@@ -465,6 +465,7 @@ function releaseExplanation(value,homeworkId,targetTerm=termId(),kind='solution'
   return `${label} için tüm gönderimlerin kapanması gerekir.`;
 }
 function updateGradeReleaseIndicators() {
+  updateGradePublicationSummary();
   for(const box of document.querySelectorAll('[data-grade-release]')) {
     const value=gradeReleaseStatus(store.state,box.dataset.term,box.dataset.gradeRelease);
     const badge=box.querySelector('[data-grade-status]');
@@ -475,6 +476,56 @@ function updateGradeReleaseIndicators() {
     publish.hidden=value.published;publish.disabled=actionBusy||!value.canPublish;
     hide.hidden=!value.published;hide.disabled=actionBusy;
   }
+}
+function publicationLabel(item) {
+  if(item.status.published)return 'Notlar öğrencilere açık';
+  if(!item.hasResults)return 'Henüz teslim yok';
+  if(!item.status.canPublish)return 'Teslim süresi devam ediyor veya ilan koşulları sağlanmıyor';
+  return 'İlan edilmeyi bekliyor';
+}
+function confirmPublishGrades(targetTerm,releases) {
+  if(!releases.length)return;
+  const name=store.state.terms.find(t=>t.id===targetTerm)?.name||'Seçili dönem';
+  const list=releases.map(r=>r.homeworkId).join(', ');
+  confirmDialog('Ödev notlarını ilan et',`${name} · ${list}: Bu ödevlerin toplam notları tüm öğrencilerin kendi hesaplarında görünecek. Varsa öğretmen onaylı not, yoksa kayıtlı otomatik toplam puan gösterilir; kısmi teslimler dahildir. Öğrenci yalnızca kendi notunu görür. Çözümler ve soru bazında puanlar açılmaz. Notlar ilan edilsin mi?`,'Notları ilan et',async()=>{
+    const result=await store.publishGrades(targetTerm,releases);
+    render();toast(result.published.length?`${result.published.join(', ')} notları ilan edildi. Öğrenci bildirimleri hazır.`:'Bu notlar zaten ilan edilmiş.');
+  });
+}
+function updateGradePublicationSummary() {
+  const box=$('grade-publication-summary');if(!box||!store?.state)return;
+  const plan=gradePublicationPlan(store.state,box.dataset.term),eligible=plan.filter(p=>p.eligible);
+  const action=box.querySelector('[data-publish-all-grades]');
+  action.disabled=actionBusy||!eligible.length;
+  const info=box.querySelector('[data-publication-count]');
+  info.textContent=`${plan.filter(p=>p.status.published).length} ödevin notları açık · ${eligible.length} ödev ilan edilmeyi bekliyor`;
+  for(const row of box.querySelectorAll('[data-publication-homework]')){
+    const item=plan.find(p=>p.homeworkId===row.dataset.publicationHomework);if(!item)continue;
+    const badge=row.querySelector('[data-publication-badge]');badge.textContent=publicationLabel(item);badge.classList.toggle('muted',!item.status.published);
+    const publish=row.querySelector('[data-publish-grade]');publish.hidden=!item.eligible;publish.disabled=actionBusy;
+    const note=row.querySelector('[data-publication-note]');
+    note.textContent=item.hasResults||item.status.published?releaseExplanation(item.status,item.homeworkId,box.dataset.term,'grade'):'Bu ödev toplu ilana dahil edilmez. Gönderilmiş bir yanıt olduğunda burada gösterilir.';
+  }
+}
+function renderGradePublicationSummary(view) {
+  const targetTerm=termId(),box=node('section','card');box.id='grade-publication-summary';box.dataset.term=targetTerm;
+  const plan=gradePublicationPlan(store.state,targetTerm);
+  append(box,node('p','eyebrow','ÖĞRENCİLERE NOT İLANI'),node('h2','','Notların görünürlüğü'),node('p','help','Bu bölüm seçili dönemin tüm ödevlerini kapsar; aşağıdaki arama ve ödev filtresinden etkilenmez. Toplu ilan, teslim ve kişisel ek süreleri kapanmış, yanıt gönderilmiş ödevleri kapsar. Öğrenciler yalnızca kendi toplam puanlarını ve site içi bildirimlerini görür. Çözümleri ayrıca yayımlarsınız.'));
+  const actions=node('div','actions'),count=node('span','help');count.dataset.publicationCount='';
+  const publish=button('Tüm ödev notlarını ilan et','',()=>confirmPublishGrades(targetTerm,gradePublicationPlan(store.state,targetTerm).filter(p=>p.eligible).map(p=>({homeworkId:p.homeworkId,revision:p.revision}))));publish.dataset.publishAllGrades='';
+  append(actions,publish,count);box.append(actions);
+  const wrap=node('div','table-wrap'),table=node('table','data-table'),thead=node('thead'),head=node('tr'),body=node('tbody');
+  for(const label of ['Ödev','Öğrenciye görünürlük','İşlem'])head.append(node('th','',label));thead.append(head);table.append(thead);
+  for(const item of plan){
+    const row=node('tr');row.dataset.publicationHomework=item.homeworkId;
+    const title=node('td');append(title,node('strong','',item.homeworkId),node('div','help',item.title));
+    const info=node('td'),badge=status('','muted'),note=node('div','help');badge.dataset.publicationBadge='';note.dataset.publicationNote='';append(info,badge,note);
+    const action=node('td'),single=button('Notları ilan et','outline small',()=>confirmPublishGrades(targetTerm,[{homeworkId:item.homeworkId,revision:item.revision}]));single.dataset.publishGrade='';
+    single.setAttribute('aria-label',`${item.homeworkId} notlarını ilan et`);action.append(single);
+    action.append(button('Ödev ayarları','subtle small',()=>{edit.id=item.homeworkId;edit.draft=null;edit.settings=null;setTab('assignments');}));
+    append(row,title,info,action);body.append(row);
+  }
+  table.append(body);wrap.append(table);box.append(wrap);view.append(box);updateGradePublicationSummary();
 }
 function renderGradeReleaseControls(card,a) {
   const targetTerm=termId(),box=node('section','solution-release-box grade-release-box');
@@ -615,7 +666,7 @@ function renderAssignments(view){const h=heading('PANEL / ÖDEVLER','Ödev içer
 function renderQuestion(wrap,q){const box=node('div','question-box');const row=node('div','assignment-header'),head=node('div');append(head,node('p','eyebrow',q.type==='code'?'KOD SORUSU':'ÇOKTAN SEÇMELİ'),node('h2','',`${q.id} · ${q.title}`));append(row,head,node('span','fixed-points',`${q.points} puan · sabit`));box.append(row);const qtitle=input('text',q.title);qtitle.oninput=()=>{q.title=qtitle.value;edit.dirty=true;};box.append(field('Soru başlığı',qtitle));const prompt=textarea((q.prompt||[]).join('\n\n'),'prompt');prompt.oninput=()=>{q.prompt=prompt.value.split(/\n\s*\n/).map(s=>s.trim()).filter(Boolean);edit.dirty=true;};box.append(field('Soru metni (paragraflar arasında boş satır)',prompt));if(q.type==='code'){const starter=textarea(q.starter_code||'','code');starter.oninput=()=>{q.starter_code=starter.value;edit.dirty=true;};box.append(field('Öğrenciye verilen başlangıç kodu',starter));const details=node('details');details.append(node('summary','','Gelişmiş · örnek çözüm ve kontrol kodu'));const solution=textarea(q.solution_code||'','code');solution.oninput=()=>{q.solution_code=solution.value;edit.dirty=true;};details.append(field('Öğretmen örnek çözümü',solution));const checks=textarea(q.checks_code||'','code checks');checks.oninput=()=>{q.checks_code=checks.value;edit.dirty=true;};details.append(field('Kontrol kodu',checks));const checkState=node('div','help');const actions=node('div','actions');const run=button('Örnek çözümü kontrol et','outline',async()=>{run.disabled=true;cancel.disabled=false;checkState.textContent='Python ve PyTorch hazırlanıyor…';try{runner ||= new PythonRunner({onStatus:({message})=>{checkState.textContent=message;}});const result=await runner.grade(q.solution_code||'',q.checks_code||'');clear(checkState);if(result.infrastructure||result.cancelled){checkState.textContent=result.error||'Kontrol tamamlanamadı.';return;}checkState.append(node('p','',`Sonuç: ${result.score??0}/${result.total??q.points} puan${result.error?` · ${result.error}`:''}`));for(const x of result.checks||[])checkState.append(node('p',x.passed?'':'validation',`${x.passed?'✓':'×'} ${x.label}: ${x.detail}`));}catch(error){checkState.textContent=error?.message||String(error);}finally{run.disabled=false;cancel.disabled=true;}});const cancel=button('İptal','subtle',()=>runner?.cancel());cancel.disabled=true;append(actions,run,cancel);details.append(actions,checkState);box.append(details);box.append(node('p','help','Kod soruları toplam 70 puan. Kontrol sonucu taslağı onaylamak için otomatik karar vermez.'));}else{for(const item of q.items||[]){const group=node('div','choice-item');group.append(node('h4','',`${item.id} · ${item.points} puan`));const ip=textarea(item.prompt||'');ip.rows=2;ip.oninput=()=>{item.prompt=ip.value;edit.dirty=true;};group.append(field('Madde metni',ip));for(const opt of item.options||[]){const inp=input('text',opt.text||'');inp.oninput=()=>{opt.text=inp.value;edit.dirty=true;};const line=node('label','option-row');append(line,node('span','',opt.id),inp);group.append(line);}const correct=select([['','Seçin'],['A','A'],['B','B'],['C','C'],['D','D']],item.correct_option||item.correctOption||'');correct.onchange=()=>{item.correct_option=correct.value;edit.dirty=true;};group.append(field('Doğru seçenek',correct));const explanation=textarea(item.explanation||'');explanation.rows=2;explanation.oninput=()=>{item.explanation=explanation.value;edit.dirty=true;};group.append(field('Açıklama',explanation));box.append(group);}box.append(node('p','help','Çoktan seçmeli maddeler toplam 30 puan; her madde 5 puan.'));}wrap.append(box);}
 function revertDraft(){if(edit.dirty)return dirtyGuard(revertDraft);confirmDialog('Taslağı geri al','Bu ödevin kaydedilmiş taslak değişiklikleri son onaylı içerikle değiştirilecek. Sonuç kayıtları korunur.','Taslağı geri al',async()=>{await store.revertAssignment(edit.id);edit.draft=null;render();toast('Taslak son onaylı içeriğe döndü.');},'danger');}
 function approveDraft(){if(edit.dirty){toast('Önce taslağı kaydedin.',true);return;}const a=assignment(edit.id);if(a.revision===a.approvedRevision){toast('Onay bekleyen değişiklik yok.');return;}confirmDialog('İçeriği onayla',`${a.id} taslak sürüm ${a.revision} onaylı sürüm olarak saklanacak. ${cloudClient?'Güncel içerik öğrencilere açılır.':'İçeriği onaylar; yayımlamaz.'} Mevcut öğrenci sonuçları eski sürümleriyle korunur.`, 'İçeriği onayla',async()=>{await store.approveAssignment(edit.id);edit.draft=null;render();toast(cloudClient?'İçerik onaylandı; öğrenciler güncel sürüme erişebilir.':'İçerik onaylandı; yayımlanmadı.');});}
-function renderResults(view){const all=store.resultRows(termId());const h=heading('PANEL / SONUÇLAR','Sonuçlar','Kod ve test ön puanlarını, denemeleri ve öğretmen onayını inceleyin.');h.append(button('Excel raporu indir (.xlsx)','outline',()=>act(exportResults)));view.append(h);view.append(node('p','help','Excel raporu seçili dönemin tüm öğrencilerini ve tüm ödevlerini içerir. İlk sayfa genel not tablosu, diğer sayfalar soru puanlarıdır. Ekrandaki filtreler raporu daraltmaz.'));const bar=node('div','toolbar');const search=input('search',resultSearch,'Numara veya ad ara');search.setAttribute('aria-label','Sonuçlarda ara');search.oninput=()=>{resultSearch=search.value;renderResultsTable();};const filter=select([['all','Tüm ödevler'],...assignments().map(a=>[a.id,a.id])],resultHW);filter.setAttribute('aria-label','Ödev filtresi');filter.onchange=()=>{resultHW=filter.value;renderResultsTable();};append(bar,search,filter);view.append(bar);const mount=node('div');mount.id='results-table';view.append(mount);renderResultsTable();}
+function renderResults(view){const all=store.resultRows(termId());const h=heading('PANEL / SONUÇLAR','Sonuçlar','Kod ve test ön puanlarını, denemeleri ve öğretmen onayını inceleyin.');h.append(button('Excel raporu indir (.xlsx)','outline',()=>act(exportResults)));view.append(h);renderGradePublicationSummary(view);view.append(node('p','help','Excel raporu seçili dönemin tüm öğrencilerini ve tüm ödevlerini içerir. İlk sayfa genel not tablosu, diğer sayfalar soru puanlarıdır. Ekrandaki filtreler raporu daraltmaz.'));const bar=node('div','toolbar');const search=input('search',resultSearch,'Numara veya ad ara');search.setAttribute('aria-label','Sonuçlarda ara');search.oninput=()=>{resultSearch=search.value;renderResultsTable();};const filter=select([['all','Tüm ödevler'],...assignments().map(a=>[a.id,a.id])],resultHW);filter.setAttribute('aria-label','Ödev filtresi');filter.onchange=()=>{resultHW=filter.value;renderResultsTable();};append(bar,search,filter);view.append(bar);const mount=node('div');mount.id='results-table';view.append(mount);renderResultsTable();}
 function filteredResults(){const q=resultSearch.trim().toLocaleLowerCase('tr-TR');return store.resultRows(termId()).filter(r=>(resultHW==='all'||r.assignment?.id===resultHW)&&(!q||text(r.student?.number).toLocaleLowerCase('tr-TR').includes(q)||text(r.student?.name).toLocaleLowerCase('tr-TR').includes(q)));}
 function resultStatus(r){if(r.status==='approved')return ['Not onaylı',''];if(r.status==='submitted')return ['Tamamlandı','blue'];if(r.status==='in_progress')return ['Devam ediyor','pending'];return ['Başlamadı','muted'];}
 function renderResultsTable(){const mount=clear($('results-table'));const rows=filteredResults();if(!rows.length){mount.append(node('div','card empty','Bu filtreye uyan sonuç yok.'));return;}const wrap=node('div','table-wrap'),table=node('table','data-table'),head=node('tr');for(const label of ['Numara','Öğrenci','Ödev / Form','Kod / 70','Test / 30','Toplam / 100','Durum','İşlem'])head.append(node('th','',label));const theadEl=node('thead');theadEl.append(head);table.append(theadEl);const body=node('tbody');for(const r of rows){const tr=node('tr'),s=r.summary||{};const n=node('td');n.append(node('strong','',r.student?.number||'—'));tr.append(n,node('td','',r.student?.name||'—'),node('td','',`${r.assignment?.id||'—'} / ${r.submission?.formId?.split('_').at(-1)||r.assignedVariant||'—'}`),node('td','',s.codeScore??0),node('td','',s.choiceScore??0),node('td','',s.finalScore??s.total??0));const st=node('td');const [label,tone]=resultStatus(r);st.append(status(label,tone));if(r.stale)st.append(node('div','help','Eski içerik sürümü'));if(r.submission?.source==='demo')st.append(node('div','help','Temsili sonuç'));tr.append(st);const action=node('td');action.append(button('İncele','outline small',()=>inspectResult(r)));tr.append(action);body.append(tr);}table.append(body);wrap.append(table);mount.append(wrap);}
